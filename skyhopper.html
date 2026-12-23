@@ -1,0 +1,525 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skyhopper</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#101827;
+ display:flex;align-items:center;justify-content:center;
+ min-height:100vh;font-family:Arial,sans-serif;
+}
+#game{
+ width:min(480px,100vw);
+ height:min(760px,100vh);
+ position:relative;overflow:hidden;
+ border:3px solid white;border-radius:14px;
+ background:#83dcff;
+}
+canvas{width:100%;height:100%;display:block}
+#hud{
+ position:absolute;top:12px;left:15px;right:15px;
+ display:flex;justify-content:space-between;
+ color:#163c55;font-weight:bold;font-size:18px;
+ pointer-events:none;
+}
+#overlay{
+ position:absolute;inset:0;
+ background:#102f4ddd;color:white;
+ display:flex;flex-direction:column;
+ align-items:center;justify-content:center;
+ text-align:center;padding:20px;
+}
+#overlay h1{font-size:48px;margin:0 0 12px}
+button{
+ border:0;border-radius:12px;padding:13px 24px;
+ background:#ffdf42;color:#263548;
+ font-size:20px;font-weight:bold;cursor:pointer;
+}
+#pause{
+ position:absolute;right:12px;top:48px;
+ padding:9px 13px;font-size:17px;
+}
+#controls{
+ position:absolute;bottom:12px;left:0;right:0;
+ display:flex;justify-content:space-between;
+ padding:0 15px;
+}
+#controls button{opacity:.65;font-size:26px}
+</style>
+</head>
+<body>
+<div id="game">
+<canvas id="canvas" width="480" height="760"></canvas>
+
+<div id="hud">
+ <span id="score">Height: 0</span>
+ <span id="best">Best: 0</span>
+</div>
+
+<button id="pause">Ⅱ</button>
+
+<div id="controls">
+ <button id="left">◀</button>
+ <button id="right">▶</button>
+</div>
+
+<div id="overlay">
+ <h1>SKYHOPPER</h1>
+ <p>Jump your way to the sky!</p>
+ <p>Use A/D or arrow keys to move.<br>
+ Land on platforms and avoid monsters.</p>
+ <button id="play">PLAY</button>
+</div>
+</div>
+
+<script>
+"use strict";
+
+// SKYHOPPER GAME
+
+const canvas=document.getElementById("canvas");
+const ctx=canvas.getContext("2d");
+const overlay=document.getElementById("overlay");
+
+const W=480,H=760;
+
+let player;
+let platforms=[];
+let enemies=[];
+let items=[];
+
+let camera=0;
+let score=0;
+let best=0;
+let running=false;
+let paused=false;
+let keys={};
+let lastTime=0;
+let elapsed=0;
+
+try{
+ best=Number(localStorage.getItem("skyhopperBest"))||0;
+}catch(e){best=0}
+
+const scoreDisplay=document.getElementById("score");
+const bestDisplay=document.getElementById("best");
+bestDisplay.textContent="Best: "+best;
+
+function random(min,max){
+ return Math.random()*(max-min)+min;
+}
+
+function makePlatform(y){
+ let type="normal";
+ let r=Math.random();
+
+ if(r<0.16)type="break";
+ else if(r<0.38)type="moving";
+
+ return {
+  x:random(15,380),
+  y:y,
+  w:85,
+  h:15,
+  type:type,
+  direction:Math.random()<.5?1:-1,
+  speed:random(1,2)
+ };
+}
+
+function startGame(){
+ player={
+  x:225,y:620,w:30,h:35,
+  vx:0,vy:-11,
+  jet:0,shield:0
+ };
+
+ platforms=[];
+ enemies=[];
+ items=[];
+
+ camera=0;
+ score=0;
+ elapsed=0;
+ paused=false;
+
+ // Starting platform and platforms above
+ for(let i=0;i<13;i++){
+  platforms.push(makePlatform(680-i*65));
+ }
+
+ running=true;
+ overlay.style.display="none";
+
+ scoreDisplay.textContent="Height: 0";
+ bestDisplay.textContent="Best: "+best;
+}
+
+function gameOver(){
+ running=false;
+
+ best=Math.max(best,score);
+
+ try{
+  localStorage.setItem("skyhopperBest",String(best));
+ }catch(e){}
+
+ bestDisplay.textContent="Best: "+best;
+
+ overlay.innerHTML=`
+  <h1>GAME OVER!</h1>
+  <p>Your height: ${score}</p>
+  <p>Best height: ${best}</p>
+  <button id="again">PLAY AGAIN</button>
+ `;
+ overlay.style.display="flex";
+
+ document.getElementById("again").onclick=startGame;
+}
+
+function spawnObjects(){
+ let top=Math.min(...platforms.map(p=>p.y));
+
+ while(top>camera-150){
+  top-=random(60,85);
+
+  let p=makePlatform(top);
+  platforms.push(p);
+
+  // Monsters
+  if(Math.random()<0.13){
+   enemies.push({
+    x:random(25,430),
+    y:top-38,
+    direction:1,
+    alive:true
+   });
+  }
+
+  // Power-ups
+  if(Math.random()<0.17){
+   items.push({
+    x:p.x+p.w/2,
+    y:top-35,
+    type:Math.random()<.5?"jet":"spring",
+    alive:true
+   });
+  }
+ }
+}
+
+function update(dt){
+ if(!running||paused)return;
+
+ let s=Math.min(dt/16.67,2);
+ elapsed+=dt;
+
+ // MOVEMENT
+ let direction=0;
+
+ if(keys.left)direction--;
+ if(keys.right)direction++;
+
+ player.vx=direction*5.5;
+ player.x+=player.vx*s;
+
+ // Screen wrapping
+ if(player.x>W)player.x=-player.w;
+ if(player.x<-player.w)player.x=W;
+
+ // JUMP PHYSICS
+ if(player.jet>0){
+  player.vy=-13;
+  player.jet-=s;
+ }else{
+  player.vy+=0.42*s;
+ }
+
+ let previousY=player.y;
+ player.y+=player.vy*s;
+
+ // PLATFORM COLLISIONS
+ if(player.vy>0){
+  for(let p of platforms){
+   if(p.type==="gone")continue;
+
+   let oldBottom=previousY+player.h;
+   let newBottom=player.y+player.h;
+
+   if(
+    oldBottom<=p.y+5 &&
+    newBottom>=p.y &&
+    player.x+player.w-4>p.x &&
+    player.x+4<p.x+p.w
+   ){
+    player.y=p.y-player.h;
+
+    if(p.type==="break"){
+     p.type="gone";
+     player.vy=-9;
+    }else{
+     player.vy=-11;
+    }
+
+    break;
+   }
+  }
+ }
+
+ // CAMERA
+ if(player.y-camera<300){
+  camera=player.y-300;
+ }
+
+ // SCORE
+ score=Math.max(score,Math.floor(-camera/10));
+ scoreDisplay.textContent="Height: "+score;
+
+ // MOVING PLATFORMS
+ for(let p of platforms){
+  if(p.type==="moving"){
+   p.x+=p.direction*p.speed*s;
+
+   if(p.x<0){
+    p.x=0;
+    p.direction=1;
+   }
+
+   if(p.x+p.w>W){
+    p.x=W-p.w;
+    p.direction=-1;
+   }
+  }
+ }
+
+ // MONSTERS
+ for(let m of enemies){
+  if(!m.alive)continue;
+
+  m.x+=m.direction*1.6*s;
+
+  if(m.x<15||m.x>440)m.direction*=-1;
+
+  let dx=Math.abs(player.x+player.w/2-m.x);
+  let dy=Math.abs(player.y+player.h/2-m.y);
+
+  if(dx<28&&dy<28){
+   if(player.shield>0){
+    player.shield=0;
+    m.alive=false;
+   }else if(player.vy>0){
+    player.vy=-12;
+    m.alive=false;
+   }else{
+    gameOver();
+    return;
+   }
+  }
+ }
+
+ // POWER-UPS
+ for(let item of items){
+  if(!item.alive)continue;
+
+  let dx=Math.abs(player.x+15-item.x);
+  let dy=Math.abs(player.y+15-item.y);
+
+  if(dx<30&&dy<30){
+   item.alive=false;
+
+   if(item.type==="jet"){
+    player.jet=100;
+   }else{
+    player.vy=-20;
+   }
+  }
+ }
+
+ // CLEAN UP
+ platforms=platforms.filter(p=>
+  p.type!=="gone"&&p.y-camera<850
+ );
+
+ enemies=enemies.filter(m=>
+  m.alive&&m.y-camera<850
+ );
+
+ items=items.filter(i=>
+  i.alive&&i.y-camera<850
+ );
+
+ spawnObjects();
+
+ // FALLING
+ if(player.y-camera>H+30){
+  gameOver();
+ }
+}
+
+function draw(){
+ ctx.clearRect(0,0,W,H);
+
+ // SKY BACKGROUND
+ let gradient=ctx.createLinearGradient(0,0,0,H);
+ gradient.addColorStop(0,"#61caff");
+ gradient.addColorStop(1,"#e8faff");
+
+ ctx.fillStyle=gradient;
+ ctx.fillRect(0,0,W,H);
+
+ // CLOUDS
+ ctx.fillStyle="rgba(255,255,255,.7)";
+
+ for(let i=0;i<13;i++){
+  let x=(i*97+elapsed*.012)%540-30;
+  let y=(i*130+camera*.25)%850;
+
+  ctx.beginPath();
+  ctx.arc(x,y,22,0,Math.PI*2);
+  ctx.fill();
+ }
+
+ // PLATFORMS
+ for(let p of platforms){
+  let y=p.y-camera;
+
+  if(y<-30||y>H+30)continue;
+
+  if(p.type==="break")ctx.fillStyle="#b87942";
+  else if(p.type==="moving")ctx.fillStyle="#3189ed";
+  else ctx.fillStyle="#29bd57";
+
+  ctx.fillRect(p.x,y,p.w,p.h);
+
+  ctx.fillStyle="#ffffff99";
+  ctx.fillRect(p.x+5,y+2,p.w-10,3);
+ }
+
+ // ENEMIES
+ ctx.font="35px Arial";
+ ctx.textAlign="center";
+
+ for(let m of enemies){
+  ctx.fillText("👾",m.x,m.y-camera+12);
+ }
+
+ // POWER UPS
+ ctx.font="30px Arial";
+
+ for(let item of items){
+  ctx.fillText(
+   item.type==="jet"?"🚀":"🌀",
+   item.x,item.y-camera+10
+  );
+ }
+
+ // PLAYER
+ let py=player.y-camera;
+
+ ctx.save();
+
+ if(player.shield>0){
+  ctx.strokeStyle="#00aaff";
+  ctx.lineWidth=5;
+  ctx.beginPath();
+  ctx.arc(player.x+15,py+17,29,0,Math.PI*2);
+  ctx.stroke();
+ }
+
+ ctx.font="38px Arial";
+ ctx.textAlign="left";
+
+ ctx.fillText(
+  player.jet>0?"🚀":"😎",
+  player.x-5,py+29
+ );
+
+ ctx.restore();
+
+ // PAUSE
+ if(paused&&running){
+  ctx.fillStyle="#102f4dcc";
+  ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="white";
+  ctx.textAlign="center";
+  ctx.font="bold 48px Arial";
+  ctx.fillText("PAUSED",W/2,H/2);
+ }
+}
+
+function loop(time){
+ let dt=lastTime?Math.min(time-lastTime,35):16.67;
+ lastTime=time;
+
+ update(dt);
+ draw();
+
+ requestAnimationFrame(loop);
+}
+
+// KEYBOARD
+document.addEventListener("keydown",e=>{
+ let k=e.key.toLowerCase();
+
+ if(k==="arrowleft"||k==="arrowright"||k===" "){
+  e.preventDefault();
+ }
+
+ if(k==="arrowleft"||k==="a")keys.left=true;
+ if(k==="arrowright"||k==="d")keys.right=true;
+
+ if(k==="p"||k==="escape"){
+  if(running)paused=!paused;
+ }
+});
+
+document.addEventListener("keyup",e=>{
+ let k=e.key.toLowerCase();
+
+ if(k==="arrowleft"||k==="a")keys.left=false;
+ if(k==="arrowright"||k==="d")keys.right=false;
+});
+
+// MOBILE BUTTONS
+function bindTouch(id,key){
+ let button=document.getElementById(id);
+
+ button.addEventListener("pointerdown",e=>{
+  e.preventDefault();
+  keys[key]=true;
+ });
+
+ button.addEventListener("pointerup",()=>{
+  keys[key]=false;
+ });
+
+ button.addEventListener("pointercancel",()=>{
+  keys[key]=false;
+ });
+
+ button.addEventListener("lostpointercapture",()=>{
+  keys[key]=false;
+ });
+}
+
+bindTouch("left","left");
+bindTouch("right","right");
+
+document.getElementById("play").onclick=startGame;
+
+document.getElementById("pause").onclick=()=>{
+ if(running)paused=!paused;
+};
+
+// INITIALIZE
+player={x:225,y:620,w:30,h:35,vy:0,vx:0,jet:0,shield:0};
+platforms=[{x:185,y:680,w:110,h:15,type:"normal"}];
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
